@@ -1,7 +1,9 @@
 "use strict";
 
 // Merge only verified, dated income records (dividends and cash interest)
-// delivered by the full-ledger source channel (normalizeLedgerTransactions).
+// delivered by the full-ledger source channel (normalizeLedgerTransactions),
+// plus any user-confirmed records the orchestrator re-supplies every run via
+// snapshot.confirmedIncome (see the confirmed-records block below).
 // Append-only and digest-locked, in the same audit style as
 // finances_trades.cjs: every previously accepted record must reappear in the
 // next complete source window with identical economics, every stored entry
@@ -51,7 +53,11 @@ function entryMatches(entry, id, row) {
 function applyIncomeUpdates(next, previous, snapshot) {
   check(record(next) && record(previous) && record(snapshot), "INCOME_INVALID_INPUT");
   const updates = snapshot.incomeUpdates;
+  const confirmed = snapshot.confirmedIncome;
   if (updates === undefined) {
+    // User-confirmed records ride this channel; they can never substitute
+    // for the provider source window that revalidates every other record.
+    check(confirmed === undefined, "INCOME_SOURCE_REQUIRED");
     check(previous.incomeSync === undefined, "INCOME_SOURCE_REQUIRED");
     return next;
   }
@@ -83,17 +89,36 @@ function applyIncomeUpdates(next, previous, snapshot) {
   const sourceDay = date(String(snapshot.fetchedAt || "").slice(0, 10));
   const window = new Map();
   const required = ["accountId", "amountCents", "date", "kind", "sourceId"].sort();
-  for (const row of updates.rows) {
+  const addRow = (row, providerWindow) => {
     check(record(row) && accounts.includes(identifier(row.accountId)), "INCOME_ACCOUNT_SCOPE_MISMATCH");
     check(encoded(Object.keys(row).sort()) === encoded(required), "INCOME_UNSUPPORTED_ROW");
     date(row.date); identifier(row.sourceId);
     check(KINDS.includes(row.kind), "INCOME_UNSUPPORTED_KIND");
     check(Number.isSafeInteger(row.amountCents) && row.amountCents > 0, "INCOME_INVALID_MONEY");
-    check(row.date <= sourceDay && (updates.sourceAsOf === null || row.date <= updates.sourceAsOf), "INCOME_FUTURE_DATE");
-    if (updates.queriedFrom !== null) check(row.date >= updates.queriedFrom, "INCOME_ROW_BEFORE_QUERY_WINDOW");
+    check(row.date <= sourceDay, "INCOME_FUTURE_DATE");
+    if (providerWindow) {
+      check(updates.sourceAsOf === null || row.date <= updates.sourceAsOf, "INCOME_FUTURE_DATE");
+      if (updates.queriedFrom !== null) check(row.date >= updates.queriedFrom, "INCOME_ROW_BEFORE_QUERY_WINDOW");
+    }
     const id = hash(encoded([row.accountId, row.sourceId]));
     check(!window.has(id), "INCOME_DUPLICATE_SOURCE_ID");
     window.set(id, { row, digest: hash(encoded(rowEconomics(row))) });
+  };
+  for (const row of updates.rows) addRow(row, true);
+  // User-confirmed records (income that reached the account inside a larger
+  // transfer the provider classifies as a deposit, so no provider income row
+  // exists) are re-supplied by the orchestrator on every run from a
+  // repo-owned config and folded into the same window/audit machinery: same
+  // row discipline, same id/digest, same reappearance requirement — once one
+  // is accepted, dropping or editing it fails exactly like a changed provider
+  // row (and its absence fails via the audit reappearance check above). The
+  // provider query-window bounds (sourceAsOf / queriedFrom) do not apply;
+  // the record's date is the real settlement date of the underlying
+  // transfer, not an invented date, so incomeDatesInvented stays false.
+  if (confirmed !== undefined) {
+    check(record(confirmed) && confirmed.version === 1 && Array.isArray(confirmed.rows)
+      && encoded(Object.keys(confirmed).sort()) === encoded(["rows", "version"]), "INCOME_INCOMPLETE_SOURCE");
+    for (const row of confirmed.rows) addRow(row, false);
   }
   const synced = new Map();
   for (const entry of prior?.records || []) {

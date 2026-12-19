@@ -237,6 +237,18 @@
     requireThat(cursor===null,"E_PAGINATION_LIMIT");
    }
    snapshot.tradeUpdates=deps.source.normalizeTradeUpdates({transactionResponses,policy:{accountIds:investmentAccounts.map(a=>a.account_id)},fetchedAt:snapshot.fetchedAt});
+   if(typeof deps.source.normalizeLedgerTransactions==="function"){
+    // Same complete transaction window, second consumer: the dated income
+    // channel. The ledger normalizer fails closed on any row it cannot
+    // classify exactly, so an unclassifiable cash row stops the iteration
+    // instead of silently dropping income the annual view must count.
+    const ledger=deps.source.normalizeLedgerTransactions({transactionResponses,policy:{accountIds:investmentAccounts.map(a=>a.account_id)},fetchedAt:snapshot.fetchedAt});
+    snapshot.incomeUpdates={version:1,source:"Finances",fetchedAt:ledger.fetchedAt,sourceAsOf:ledger.sourceAsOf,
+     dateBasis:ledger.dateBasis,allPagesFetched:ledger.allPagesFetched,queriedFrom:ledger.queriedFrom,
+     historyFromInception:false,accountIds:copy(ledger.accountIds),
+     rows:ledger.transactions.filter(t=>t.kind==="dividend"||t.kind==="cash_interest")
+      .map(t=>({accountId:t.accountId,sourceId:t.id,date:t.date,kind:t.kind,amountCents:t.amountCents}))};
+   }
    let openingMarket;
    if(opening.authorization!==undefined){
     const endingLinked=copy(await deps.finances.getLinkedAccounts({}));

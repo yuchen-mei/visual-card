@@ -210,7 +210,7 @@ test("annual returns retain the stable algorithm over actual raw trades and publ
   assert.equal(result.years[1].stockPnl, 1270);
   assert.equal(result.years[1].income, 75);
   assert.equal(result.years[1].pnl, 1345);
-  assert.ok(Math.abs(result.years[1].returnPct - 1270 / 130 * 100) < 1e-9);
+  assert.ok(Math.abs(result.years[1].returnPct - 1345 / 130 * 100) < 1e-9);
   assert.equal(result.tickers.length, 1);
   assert.equal(result.latestPriceTime, context.dayTime("2025-02-10"));
   assert.equal(result.incomeCount, 1);

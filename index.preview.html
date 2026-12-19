@@ -2376,6 +2376,7 @@
         state.marketPrices = late;
         renderTrading();
         renderAnnualSummary();
+        if (typeof renderAnnualIncomeNote === "function") renderAnnualIncomeNote();
         renderGainCurve();
       });
     }
@@ -3931,7 +3932,7 @@
           .filter((item) => item.time > start && item.time <= end)
           .reduce((sum, item) => sum + item.amount, 0);
         entry.pnl = entry.stockPnl + entry.income;
-        entry.returnPct = entry.basis > 0 ? entry.stockPnl / entry.basis * 100 : null;
+        entry.returnPct = entry.basis > 0 ? entry.pnl / entry.basis * 100 : null;
         years.push(entry);
       }
 
@@ -4071,6 +4072,19 @@
         tableEl.innerHTML = "";
         notesEl.innerHTML = "<div>年度收益暂时无法计算。</div>";
       }
+    }
+
+    // 窗口期标注独立于年度渲染器：只读 incomeSync 的覆盖元数据，有多少历史就
+    // 标多少，不改动年度数字本身。渲染器本体保持稳定，此函数在其后追加一行。
+    function renderAnnualIncomeNote() {
+      const notesEl = $("annualNotes");
+      if (!notesEl) return;
+      const incomeSync = state.raw?.incomeSync;
+      if (!incomeSync || incomeSync.historyFromInception !== false
+        || typeof incomeSync.coverageStart !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(incomeSync.coverageStart)) return;
+      const note = document.createElement("div");
+      note.textContent = `股息与现金利息自 ${incomeSync.coverageStart} 起逐日计入；2025 年为自该日起的窗口期数据，非全年。`;
+      notesEl.appendChild(note);
     }
 
     function renderRanking() {
@@ -4469,6 +4483,7 @@
       renderPerformanceList();
       renderRanking();
       renderAnnualSummary();
+      if (typeof renderAnnualIncomeNote === "function") renderAnnualIncomeNote();
       renderGainCurve();
       renderTrading();
       updateHoldingSelection(false);

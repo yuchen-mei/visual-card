@@ -8,6 +8,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const vm = require("node:vm");
 const {applyTradeUpdates} = require("./finances_trades.cjs");
+const {applyIncomeUpdates} = require("./finances_income.cjs");
 const {applyPositionLifecycle} = require("./finances_positions.cjs");
 const {applyOpeningPositions, validateOpeningQuantities, resolveQuantitySeparation} = require("./finances_opening.cjs");
 const ROOT = path.resolve(__dirname, "..");
@@ -664,6 +665,8 @@ function buildAssetPayload(snapshot, previous, {now = Date.now(), html, policy, 
   if(previous.userConfirmedCapital)validateManualCapital(previous.userConfirmedCapital);
   try { applyTradeUpdates(next, previous, snapshot); }
   catch (error) { throw new ValidationError(/^[A-Z][A-Z_0-9]{0,79}$/.test(error.code) ? error.code : "TRADE_UPDATE_INVALID"); }
+  try { applyIncomeUpdates(next, previous, snapshot); }
+  catch (error) { throw new ValidationError(/^[A-Z][A-Z_0-9]{0,79}$/.test(error.code) ? error.code : "INCOME_UPDATE_INVALID"); }
   try {
     applyOpeningPositions(next, previous, snapshot, policy);
     validateOpeningQuantities(next, snapshot, {currentSnapshotLedgerSeparation: resolveQuantitySeparation(previous, policy)});
@@ -711,7 +714,7 @@ function buildAssetPayload(snapshot, previous, {now = Date.now(), html, policy, 
     for(const key of ["totalGain","totalPrincipal","totalCurrentValue","totalReturnPct"])same(normalized.performance[key],previous.performance[key],"PRESERVED_PERFORMANCE_CHANGED");
     same(next.performance,previous.performance,"PRESERVED_HISTORY_CHANGED");
   }
-  same(next.income,previous.income,"PRESERVED_HISTORY_CHANGED");
+  if (snapshot.incomeUpdates === undefined) same(next.income,previous.income,"PRESERVED_HISTORY_CHANGED");
   if (snapshot.tradeUpdates === undefined) same(next.trading,previous.trading,"PRESERVED_HISTORY_CHANGED");
   else same(normalized.trading.reduce((n,row)=>n+row.orders.length,0),Object.values(next.trading).reduce((n,row)=>n+(row.orders||[]).length,0),"BROWSER_TRADE_COUNT_MISMATCH");
   return next;

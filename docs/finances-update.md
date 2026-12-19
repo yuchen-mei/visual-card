@@ -42,6 +42,21 @@ node scripts/finances_daily.cjs --serve-file \
 
 首次接入时，新记录若与任意旧订单的 ticker、方向、股数及价格完全相同，会拒绝并要求核实，防止旧成交日与新结算日不同导致重复。
 
+## 收入通道（股息与现金利息）
+
+同一份完整交易窗口还有第二个消费者：带日期的收入通道（2026-12-19 上线）。`finances_source.cjs` 的 `normalizeLedgerTransactions` 对窗口内每一行做精确分类，编排层只把其中的 `dividend`（`dividend` / `qualified dividend` / `non-qualified dividend`）与 `cash_interest`（`interest` / `interest receivable`）两类行组装为 `snapshot.incomeUpdates`；`update_finances.cjs` 顶层调用 `finances_income.cjs` 的 `applyIncomeUpdates` 合并。分类器对任何无法精确分类的行（费用、资本利得、公司行动、未知类别等）一律 fail-closed 停止本次运行，绝不静默丢弃年度视图必须计入的收入；出现这类行时按故障通知处理，不自动放宽分类。
+
+`applyIncomeUpdates` 只拥有加密数据中的 `income[]` 与 `incomeSync` 两个字段，不触碰持仓、现金、订单、`performance` 或历史快照。合并规则与交易合并同为只追加、摘要锁定：
+
+- 每条收入记录的稳定 ID 由账户 ID 与供应商交易 ID 组合散列得到，原始 ID 不进入输出；`incomeSync.records` 保存每条已接受记录的 ID 与经济要素（日期、类别、金额美分）摘要。
+- 已同步记录必须在下一轮完整窗口中原样重现，且已存 `income[]` 条目必须与来源行逐字段一致；缺失、变化或无审计记录背书的条目一律拒绝本次更新，不改写、不删除既有记录。相同数据重复执行不重复追加。
+- 收入日期一律采用供应商结算日（`provider-settlement-date`），`incomeDatesInvented: false`；金额必须为正，未来日期、查询窗口之前的行、重复来源 ID 均拒绝。
+- 覆盖范围是供应商交易窗口，不是账户成立以来完整历史：`historyFromInception` 恒为 `false`，`coverageStart` 为 `income[]` 最早一条的日期且不得回退（窗口不得静默缩短）。当前窗口起点为 2025-10-31，故 2025 年收入为窗口期数据、非全年，页面年度区有明确标注；窗口之前的收入不进入 `income[]`。
+- 通道尚未建立（无 `incomeSync`）且本轮无 `incomeUpdates` 时原样保留；通道一旦建立，后续运行缺失收入来源即以 `INCOME_SOURCE_REQUIRED` 停止，不退回无收入状态。
+- 收入账户范围必须与快照中的券商账户集合完全一致，`incomeSync.accountHashes` 只保存账户 ID 的散列。
+
+口径关系：`income[]` 只喂年度收益视图（年度股票盈亏 + 带日期收入，收益率 % 分子含收入）。首页累计收益由用户确认本金独立锚定，其「现金利息/已止盈」聚合是无日期累计数、不读 `income[]`，因此同一笔钱不会在累计与年度两个口径中双重计数。日常流水也不得借收入通道更正用户确认本金或累计利息聚合。
+
 ## 校验与发布
 
 日常更新保留收入、用户确认本金及历史上下文；存在已确认收益公式时，用当前现金、证券市值和成本重新计算收益。内部转账不算收益，历史现金利息不重复计入，未知入账日期保持未知。用户确认本金或累计利息的更正不能由日常流水自动触发。
@@ -65,6 +80,7 @@ node scripts/finances_daily.cjs --serve-file \
 ```sh
 node --test scripts/test_finances_source.cjs scripts/test_finances_trade_source.cjs
 node --test scripts/test_finances_trades.cjs scripts/test_finances_password_file.cjs
+node --test scripts/test_finances_ledger_source.cjs scripts/test_finances_income.cjs
 ```
 
 测试通过只证明相应程序契约；正式运行仍需真实 Finances 分页、既有私有密码文件、完整校验和 GitHub 发布回执。

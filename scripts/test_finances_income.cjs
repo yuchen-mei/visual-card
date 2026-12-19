@@ -93,6 +93,64 @@ test("pre-existing unaudited income cannot be adopted silently", () => {
   assert.throws(() => applyIncomeUpdates(clone(previous), previous, snapshot), e => e.code === "INCOME_UNAUDITED_ENTRY");
 });
 
+// ---- user-confirmed records (snapshot.confirmedIncome) ----
+const CONFIRMED_ROW = {accountId: "synthetic-broker", sourceId: "user-confirmed:demo-interest", date: "2026-01-20", kind: "cash_interest", amountCents: 300000};
+function withConfirmed(snapshot, rows = [CONFIRMED_ROW]) {
+  const s = clone(snapshot); s.confirmedIncome = {version: 1, rows: clone(rows)}; return s;
+}
+
+test("user-confirmed record merges into the same audit machinery with the cash-interest label", () => {
+  const {previous, snapshot} = fixture();
+  const next = apply(previous, withConfirmed(snapshot));
+  assert.equal(next.income.length, 3);
+  const entry = next.income.find(e => e.date === "2026-01-20");
+  assert.deepEqual(entry, {id: sha(JSON.stringify(["synthetic-broker", "user-confirmed:demo-interest"])),
+    date: "2026-01-20", amount: 3000, kind: "cash_interest", label: "现金利息"});
+  assert.equal(next.incomeSync.records.length, 3);
+  const audit = next.incomeSync.records.find(r => r.id === entry.id);
+  assert.equal(audit.digest, sha(JSON.stringify({date: "2026-01-20", kind: "cash_interest", amountCents: 300000})));
+  assert.equal(next.incomeSync.incomeDatesInvented, false);
+  for (const key of ["asOf", "holdings", "performance", "trading", "historyStatus"]) assert.deepEqual(next[key], previous[key]);
+});
+
+test("confirmed record merge is idempotent on repeat application", () => {
+  const {previous, snapshot} = fixture();
+  const first = apply(previous, withConfirmed(snapshot));
+  assert.deepEqual(apply(first, withConfirmed(snapshot)), first);
+});
+
+test("dropping or editing a confirmed record in a later snapshot is rejected", () => {
+  const {previous, snapshot} = fixture();
+  const first = apply(previous, withConfirmed(snapshot));
+  assert.throws(() => applyIncomeUpdates(clone(first), first, snapshot), e => e.code === "INCOME_SYNCED_SOURCE_CHANGED");
+  assert.throws(() => applyIncomeUpdates(clone(first), first, withConfirmed(snapshot, [])), e => e.code === "INCOME_SYNCED_SOURCE_CHANGED");
+  const edited = withConfirmed(snapshot, [{...CONFIRMED_ROW, amountCents: 300001}]);
+  assert.throws(() => applyIncomeUpdates(clone(first), first, edited), e => e.code === "INCOME_SYNCED_SOURCE_CHANGED");
+});
+
+test("confirmed records cannot substitute for the provider source window", () => {
+  const {previous, snapshot} = fixture();
+  const first = apply(previous, withConfirmed(snapshot));
+  const confirmedOnly = {fetchedAt: snapshot.fetchedAt, accounts: snapshot.accounts,
+    confirmedIncome: {version: 1, rows: [clone(CONFIRMED_ROW)]}};
+  assert.throws(() => applyIncomeUpdates(clone(first), first, confirmedOnly), e => e.code === "INCOME_SOURCE_REQUIRED");
+});
+
+test("a manual payload entry is still rejected even when a confirmed record is supplied", () => {
+  const {previous, snapshot} = fixture();
+  previous.income = [{id: "b".repeat(64), date: "2026-01-20", amount: 3000, kind: "cash_interest", label: "现金利息"}];
+  assert.throws(() => applyIncomeUpdates(clone(previous), previous, withConfirmed(snapshot)), e => e.code === "INCOME_UNAUDITED_ENTRY");
+});
+
+test("confirmed rows are validated with the same discipline as provider rows", () => {
+  rejects("INCOME_UNSUPPORTED_KIND", ({snapshot}) => { snapshot.confirmedIncome = {version: 1, rows: [{...CONFIRMED_ROW, kind: "external_in"}]}; });
+  rejects("INCOME_INVALID_MONEY", ({snapshot}) => { snapshot.confirmedIncome = {version: 1, rows: [{...CONFIRMED_ROW, amountCents: 0}]}; });
+  rejects("INCOME_FUTURE_DATE", ({snapshot}) => { snapshot.confirmedIncome = {version: 1, rows: [{...CONFIRMED_ROW, date: "2026-02-02"}]}; });
+  rejects("INCOME_UNSUPPORTED_ROW", ({snapshot}) => { snapshot.confirmedIncome = {version: 1, rows: [{...CONFIRMED_ROW, note: "extra"}]}; });
+  rejects("INCOME_ACCOUNT_SCOPE_MISMATCH", ({snapshot}) => { snapshot.confirmedIncome = {version: 1, rows: [{...CONFIRMED_ROW, accountId: "synthetic-other"}]}; });
+  rejects("INCOME_INCOMPLETE_SOURCE", ({snapshot}) => { snapshot.confirmedIncome = {version: 2, rows: [clone(CONFIRMED_ROW)]}; });
+});
+
 test("absent updates are a no-op only while the channel was never established", () => {
   const {previous, snapshot} = fixture();
   const bare = clone(snapshot); delete bare.incomeUpdates;
@@ -174,4 +232,22 @@ test("asset builder merges income, preserves performance, and the page counts it
   // Dropping the channel after establishment fails instead of freezing silently.
   const dropped = assetSnapshot(); delete dropped.incomeUpdates;
   assert.throws(() => U.buildAssetPayload(dropped, data, {html, now, policy}), {message: "INCOME_SOURCE_REQUIRED"});
+});
+
+test("asset builder carries a confirmed record into the annual view without touching performance", () => {
+  const previous = oldData(), snapshot = assetSnapshot();
+  snapshot.confirmedIncome = {version: 1, rows: [
+    {accountId: "synthetic-broker", sourceId: "user-confirmed:demo", date: "2026-10-15", kind: "cash_interest", amountCents: 300000}]};
+  const data = U.buildAssetPayload(snapshot, previous, {html, now, policy});
+  assert.equal(data.income.length, 3);
+  assert.equal(data.incomeSync.records.length, 3);
+  assert.deepEqual(data.performance, previous.performance, "headline performance is not the income channel's to change");
+  const ui = U.browserContract(html);
+  ui.state.raw = data; ui.state.data = ui.normalizeData(clone(data)); ui.state.marketPrices = null;
+  const summary = ui.computeAnnualSummary();
+  assert.equal(summary.years.find(y => y.year === 2026).income, 3017.34);
+  const again = U.buildAssetPayload(snapshot, data, {html, now, policy});
+  assert.deepEqual(U.businessData(again), U.businessData(data));
+  // Dropping the confirmed input after acceptance fails instead of losing it.
+  assert.throws(() => U.buildAssetPayload(assetSnapshot(), data, {html, now, policy}), {message: "INCOME_SYNCED_SOURCE_CHANGED"});
 });

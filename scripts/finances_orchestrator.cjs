@@ -1,5 +1,10 @@
 "use strict";
 
+// Repo-owned user-confirmed income records (scripts/confirmed_income.json).
+// The income channel folds these into its digest-locked audit on every run;
+// see finances_income.cjs. The accountId is bound at snapshot-build time.
+const CONFIRMED_INCOME = require("./confirmed_income.json");
+
 // Runtime coordinator: inject the authenticated connector tools and the local
 // fixed-program transport. This file cannot activate schedules or mint Git tokens.
 (function install(root,factory){
@@ -248,6 +253,14 @@
      historyFromInception:false,accountIds:copy(ledger.accountIds),
      rows:ledger.transactions.filter(t=>t.kind==="dividend"||t.kind==="cash_interest")
       .map(t=>({accountId:t.accountId,sourceId:t.id,date:t.date,kind:t.kind,amountCents:t.amountCents}))};
+    // User-confirmed income records are re-supplied on every run from the
+    // repo-owned config, bound to the single in-scope brokerage account.
+    // With any other account shape the input is left absent, and the income
+    // channel then fails closed if a confirmed record was ever accepted.
+    if(ledger.accountIds.length===1&&CONFIRMED_INCOME?.version===1&&Array.isArray(CONFIRMED_INCOME.records)){
+     snapshot.confirmedIncome={version:1,rows:CONFIRMED_INCOME.records.map(r=>({accountId:ledger.accountIds[0],
+      sourceId:r.sourceId,date:r.date,kind:r.kind,amountCents:r.amountCents}))};
+    }
    }
    let openingMarket;
    if(opening.authorization!==undefined){
